@@ -149,7 +149,7 @@ int main(int argc, char *argv[])
         string content = {istreambuf_iterator<char>(file), istreambuf_iterator<char>()};
         file.close();
 
-        string obj_data = "blob" + to_string(content.size()) + "\0" + content;
+        string obj_data = "blob " + to_string(content.size()) + "\0" + content;
 
         unsigned char hash[SHA_DIGEST_LENGTH];
         SHA1(reinterpret_cast<const unsigned char*>(obj_data.c_str()), 
