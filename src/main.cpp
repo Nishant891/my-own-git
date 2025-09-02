@@ -9,15 +9,65 @@
 
 using namespace std;
 
+struct TreeEntryObj {
+    string mode;
+    string name;
+    string hash; 
+};
+
+vector<TreeEntryObj> parseTreeObject(const string& objectData) {
+    vector<TreeEntryObj> entries;
+    size_t pos = 0;
+    
+    size_t nullPosition = objectData.find('\0');
+    if (nullPosition == string::npos) {
+        throw runtime_error("Invalid tree object format");
+    }
+    
+    pos = nullPosition + 1;
+    
+    while (pos < objectData.length()) {
+        size_t spacePosition = objectData.find(' ', pos);
+        if (spacePosition == string::npos) {
+            break;
+        }
+        
+        string mode = objectData.substr(pos, spacePosition - pos);
+        
+        size_t nameEndPosition = objectData.find('\0', spacePosition);
+        if (nameEndPosition == string::npos) {
+            break;
+        }
+        
+        string name = objectData.substr(spacePosition + 1, nameEndPosition - spacePosition - 1);
+        
+        if (nameEndPosition + 20 > objectData.length()) {
+            break;
+        }
+        
+        string rawHash = objectData.substr(nameEndPosition + 1, 20);
+        
+        stringstream ss;
+        for (unsigned char byte : rawHash) {
+            ss << hex << setfill('0') << setw(2) << static_cast<int>(byte);
+        }
+        string hash = ss.str();
+        
+        entries.push_back({mode, name, hash});
+        
+        pos = nameEndPosition + 21;
+    }
+    
+    return entries;
+}
+
 string decompressFile(const string& filename) {
     ifstream file(filename, ios::binary);
     if (!file.is_open()) {
         return "";
     }
     
-    // Read compressed data
-    vector<char> compressedData((istreambuf_iterator<char>(file)),
-                                istreambuf_iterator<char>());
+    vector<char> compressedData((istreambuf_iterator<char>(file)), istreambuf_iterator<char>());
     file.close();
     
     // Decompress
@@ -103,11 +153,11 @@ int main(int argc, char *argv[])
             return EXIT_FAILURE;
         }
 
-        string value = argv[3];
-        string dir = value.substr(0,2);      // ✅ Correct - first 2 chars
-        string blob_sha = value.substr(2);   // ✅ Correct - remaining chars
+        string hash = argv[3];
+        string dir = hash.substr(0,2);      
+        string filename = hash.substr(2);   
 
-        string path = ".git/objects/" + dir + "/" + blob_sha;
+        string path = ".git/objects/" + dir + "/" + filename;
         string decompressed = decompressFile(path);
         if (decompressed.empty()) {
             cout << "Could not read or decompress file\n";
@@ -206,11 +256,47 @@ int main(int argc, char *argv[])
         deflateEnd(&stream);
         output.close();
         
-        // Output the SHA-1 hash
         cout << sha_hex << "\n";
  
+    } else if (command == "ls-tree") {
+        if(argc <= 3){
+            cout<<"There must be atleast 4 arguments\n";
+            return EXIT_FAILURE;
+        }
+
+        string flag = argv[2];
+
+        if(flag != "--name-only"){
+            cout<<"The flag should be --name-only\n";
+            return EXIT_FAILURE;
+        }
+
+        string hash = argv[3];
+
+        string dir = hash.substr(0,2);     
+        string filename = hash.substr(2);   
+
+        string path = ".git/objects/" + dir + "/" + filename;
+
+        string decompressed = decompressFile(path);
+        if (decompressed.empty()) {
+            cout << "Could not read or decompress file\n";
+            return EXIT_FAILURE;
+        }
+
+        vector<TreeEntryObj> entries = parseTreeObject(decompressed);
+            
+        sort(entries.begin(), entries.end(), 
+                [](const TreeEntryObj& a, const TreeEntryObj& b) {
+                     return a.name < b.name;
+                });
+            
+        for (const auto& entry : entries) {
+            cout << entry.name << '\n';
+        }
+        
     } else {
-        std::cerr << "Unknown command " << command << '\n';
+        cerr << "Unknown command " << command << '\n';
         return EXIT_FAILURE;
     }
     
