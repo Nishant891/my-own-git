@@ -15,6 +15,149 @@ struct TreeEntryObj {
     string hash; 
 };
 
+string calculateSHA1(const string& data) {
+    unsigned char hash[SHA_DIGEST_LENGTH];
+    SHA1(reinterpret_cast<const unsigned char*>(data.c_str()), data.size(), hash);
+    
+    string sha_hex;
+    for(int i = 0; i < SHA_DIGEST_LENGTH; i++){
+        char hex[3];
+        sprintf(hex, "%02x", hash[i]);
+        sha_hex += hex;
+    }
+    return sha_hex;
+}
+
+bool writeCompressedObject(const string& obj_data, const string& sha_hex) {
+    string dir = sha_hex.substr(0,2);
+    string file_part = sha_hex.substr(2);
+    string dir_path = ".git/objects/" + dir;
+    string file_path = dir_path + "/" + file_part;
+
+    filesystem::create_directory(dir_path);
+
+    ofstream output(file_path, ios::binary);
+    if (!output.is_open()) {
+        cout << "Could not create object file\n";
+        return false;
+    }
+
+    z_stream stream;
+    stream.zalloc = Z_NULL;
+    stream.zfree = Z_NULL;
+    stream.opaque = Z_NULL;
+    
+    if (deflateInit(&stream, Z_DEFAULT_COMPRESSION) != Z_OK) {
+        cout << "Failed to initialize compression\n";
+        return false;
+    }
+
+    stream.avail_in = obj_data.size();
+    stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(obj_data.c_str()));
+    
+    char buffer[1024];
+    do {
+        stream.avail_out = sizeof(buffer);
+        stream.next_out = reinterpret_cast<Bytef*>(buffer);
+        
+        int ret = deflate(&stream, Z_FINISH);
+        if (ret == Z_STREAM_ERROR) {
+            deflateEnd(&stream);
+            cout << "Compression failed\n";
+            return false;
+        }
+        
+        output.write(buffer, sizeof(buffer) - stream.avail_out);
+    } while (stream.avail_out == 0);
+
+    deflateEnd(&stream);
+    output.close();
+    return true;
+}
+
+string createBlobObject(const string& content) {
+    string obj_data = "blob " + to_string(content.size()) + '\0' + content;
+    string sha_hex = calculateSHA1(obj_data);
+    
+    if (!writeCompressedObject(obj_data, sha_hex)) {
+        return "";
+    }
+    
+    return sha_hex;
+}
+
+// What does this function do?
+// This is how the objectData looks like, should make it clear.
+// "tree <size>\0"
+// "100644 hello.txt\0<20-byte binary SHA-1>"
+// "100644 world.c\0<20-byte binary SHA-1>"
+// "40000 subdir\0<20-byte binary SHA-1>"
+// ...
+
+string writeTreeObject(vector<TreeEntryObj>& entries){
+    string treeContent;
+    for(const auto& entry : entries){
+        string rawHash;
+        for (size_t i = 0; i < entry.hash.length(); i += 2){
+            string byteStr = entry.hash.substr(i, 2);
+            rawHash += static_cast<char>(std::stoi(byteStr, nullptr, 16));
+        }
+
+        treeContent += entry.mode + " " + entry.name + '\0' + rawHash;
+    }
+
+    string header = "tree " + to_string(treeContent.length());
+    string obj_data = header + '\0' + treeContent;
+    string sha_hex = calculateSHA1(obj_data);
+    
+    if (!writeCompressedObject(obj_data, sha_hex)) {
+        return "";
+    }
+    
+    return sha_hex;
+}
+
+string createTreeFromDirectory(const string& dirPath) {
+    vector<TreeEntryObj> entries;
+
+    for (const auto &entry : filesystem::directory_iterator(dirPath)){
+        string name = entry.path().filename().string();
+
+        if(name == ".git"){
+            continue;
+        }
+
+        if(entry.is_regular_file()){
+            ifstream file(entry.path());
+            if (!file) {
+                throw runtime_error("Failed to open file: " + entry.path().string());
+            }
+            string content((istreambuf_iterator<char>(file)), istreambuf_iterator<char>());
+            file.close();
+            
+            string sha_hex = createBlobObject(content);
+            if (sha_hex.empty()) {
+                return "";
+            }
+            
+            entries.push_back({"100644", name, sha_hex});
+
+        }else if(entry.is_directory()){
+            string subTreeHash = createTreeFromDirectory(entry.path().string());
+            if (subTreeHash.empty()) {
+                return "";
+            }
+            entries.push_back({"40000", name, subTreeHash});
+        }
+    }
+
+    sort(entries.begin(), entries.end(), [](const TreeEntryObj& a, const TreeEntryObj& b) {
+        return a.name  < b.name;
+    });
+
+    return writeTreeObject(entries);
+}
+
 vector<TreeEntryObj> parseTreeObject(const string& objectData) {
     vector<TreeEntryObj> entries;
     size_t pos = 0;
@@ -198,63 +341,10 @@ int main(int argc, char *argv[])
         string content = {istreambuf_iterator<char>(file), istreambuf_iterator<char>()};
         file.close();
 
-        string obj_data = "blob " + to_string(content.size()) + '\0' + content;
-
-        unsigned char hash[SHA_DIGEST_LENGTH];
-        SHA1(reinterpret_cast<const unsigned char*>(obj_data.c_str()), 
-             obj_data.size(), hash);
-
-        string sha_hex;
-
-        for(int i = 0; i < SHA_DIGEST_LENGTH; i++){
-            char hex[3];
-            sprintf(hex, "%02x", hash[i]);
-            sha_hex += hex;
-        }
-
-        string dir = sha_hex.substr(0,2);
-        string file_part = sha_hex.substr(2);
-        string dir_path = ".git/objects/" + dir;
-        string file_path = dir_path + "/" + file_part;
-
-        filesystem::create_directory(dir_path);
-
-        ofstream output(file_path, ios::binary);
-        if (!output.is_open()) {
-            cout << "Could not create object file\n";
+        string sha_hex = createBlobObject(content);
+        if (sha_hex.empty()) {
             return EXIT_FAILURE;
         }
-        
-        z_stream stream;
-        stream.zalloc = Z_NULL;
-        stream.zfree = Z_NULL;
-        stream.opaque = Z_NULL;
-        
-        if (deflateInit(&stream, Z_DEFAULT_COMPRESSION) != Z_OK) {
-            cout << "Failed to initialize compression\n";
-            return EXIT_FAILURE;
-        }
-
-        stream.avail_in = obj_data.size();
-        stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(obj_data.c_str()));
-        
-        char buffer[1024];
-        do {
-            stream.avail_out = sizeof(buffer);
-            stream.next_out = reinterpret_cast<Bytef*>(buffer);
-            
-            int ret = deflate(&stream, Z_FINISH);
-            if (ret == Z_STREAM_ERROR) {
-                deflateEnd(&stream);
-                cout << "Compression failed\n";
-                return EXIT_FAILURE;
-            }
-            
-            output.write(buffer, sizeof(buffer) - stream.avail_out);
-        } while (stream.avail_out == 0);
-        
-        deflateEnd(&stream);
-        output.close();
         
         cout << sha_hex << "\n";
  
@@ -272,6 +362,9 @@ int main(int argc, char *argv[])
         }
 
         string hash = argv[3];
+
+        // So basically, each subdirectory in Git is represented as its own tree object
+        // This tree sha stores the information of each file and sub directory inside it, we need to return that data in human readable format.
 
         string dir = hash.substr(0,2);     
         string filename = hash.substr(2);   
@@ -295,6 +388,19 @@ int main(int argc, char *argv[])
             cout << entry.name << '\n';
         }
         
+    } else if (command == "write-tree") {
+        if(argc <= 1){
+            cout<<"There must be atleast 2 arguments\n";
+            return EXIT_FAILURE;
+        }
+
+        string tree_hash = createTreeFromDirectory(".");
+        if (tree_hash.empty()) {
+            return EXIT_FAILURE;
+        }
+        
+        cout << tree_hash << '\n';
+
     } else {
         cerr << "Unknown command " << command << '\n';
         return EXIT_FAILURE;
