@@ -5,6 +5,7 @@
 #include <bits/stdc++.h>
 #include <vector>
 #include <zlib.h>
+#include <openssl/sha.h>
 
 using namespace std;
 
@@ -121,6 +122,93 @@ int main(int argc, char *argv[])
             cout << "The object format is not valid\n";
             return EXIT_FAILURE;
         }
+ 
+    } else if (command == "hash-object") {
+        if(argc <= 3){
+            cout<<"There must be atleast 4 arguments\n";
+            return EXIT_FAILURE;
+        }
+
+        string flag = argv[2];
+
+        if(flag != "-w"){
+            cout<<"The flag should be -w\n";
+            return EXIT_FAILURE;
+        }
+
+        string filename = argv[3];
+
+        ifstream file(filename, ios::binary);
+
+        if(!file.is_open()){
+            cout << "Could not open file: " << filename << "\n";
+            return EXIT_FAILURE;
+        }
+        
+        //Now we read the contents of the file annd then create the blob object
+        string content = {istreambuf_iterator<char>(file), istreambuf_iterator<char>()};
+        file.close();
+
+        string obj_data = "blob" + to_string(content.size()) + "\0" + content;
+
+        unsigned char hash[SHA_DIGEST_LENGTH];
+        SHA1(reinterpret_cast<const unsigned char*>(obj_data.c_str()), 
+             obj_data.size(), hash);
+
+        string sha_hex;
+
+        for(int i = 0; i < SHA_DIGEST_LENGTH; i++){
+            char hex[3];
+            sprintf(hex, "%02x", hash[i]);
+            sha_hex += hex;
+        }
+
+        string dir = sha_hex.substr(0,2);
+        string file_part = sha_hex.substr(2);
+        string dir_path = ".git/objects/" + dir;
+        string file_path = dir_path + "/" + file_part;
+
+        filesystem::create_directory(dir_path);
+
+        ofstream output(file_path, ios::binary);
+        if (!output.is_open()) {
+            cout << "Could not create object file\n";
+            return EXIT_FAILURE;
+        }
+        
+        z_stream stream;
+        stream.zalloc = Z_NULL;
+        stream.zfree = Z_NULL;
+        stream.opaque = Z_NULL;
+        
+        if (deflateInit(&stream, Z_DEFAULT_COMPRESSION) != Z_OK) {
+            cout << "Failed to initialize compression\n";
+            return EXIT_FAILURE;
+        }
+
+        stream.avail_in = obj_data.size();
+        stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(obj_data.c_str()));
+        
+        char buffer[1024];
+        do {
+            stream.avail_out = sizeof(buffer);
+            stream.next_out = reinterpret_cast<Bytef*>(buffer);
+            
+            int ret = deflate(&stream, Z_FINISH);
+            if (ret == Z_STREAM_ERROR) {
+                deflateEnd(&stream);
+                cout << "Compression failed\n";
+                return EXIT_FAILURE;
+            }
+            
+            output.write(buffer, sizeof(buffer) - stream.avail_out);
+        } while (stream.avail_out == 0);
+        
+        deflateEnd(&stream);
+        output.close();
+        
+        // Output the SHA-1 hash
+        cout << sha_hex << "\n";
  
     } else {
         std::cerr << "Unknown command " << command << '\n';
