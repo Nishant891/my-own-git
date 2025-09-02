@@ -2,6 +2,54 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <bits/stdc++.h>
+#include <vector>
+#include <zlib.h>
+
+using namespace std;
+
+string decompressFile(const string& filename) {
+    ifstream file(filename, ios::binary);
+    if (!file.is_open()) {
+        return "";
+    }
+    
+    // Read compressed data
+    vector<char> compressedData((istreambuf_iterator<char>(file)),
+                                istreambuf_iterator<char>());
+    file.close();
+    
+    // Decompress
+    z_stream stream;
+    stream.zalloc = Z_NULL;
+    stream.zfree = Z_NULL;
+    stream.opaque = Z_NULL;
+    stream.avail_in = compressedData.size();
+    stream.next_in = reinterpret_cast<Bytef*>(compressedData.data());
+    
+    if (inflateInit(&stream) != Z_OK) {
+        return "";
+    }
+    
+    string result;
+    char buffer[1024];
+    
+    do {
+        stream.avail_out = sizeof(buffer);
+        stream.next_out = reinterpret_cast<Bytef*>(buffer);
+        
+        int ret = inflate(&stream, Z_NO_FLUSH);
+        if (ret == Z_STREAM_ERROR) {
+            inflateEnd(&stream);
+            return "";
+        }
+        
+        result.append(buffer, sizeof(buffer) - stream.avail_out);
+    } while (stream.avail_out == 0);
+    
+    inflateEnd(&stream);
+    return result;
+}
 
 int main(int argc, char *argv[])
 {
@@ -41,6 +89,39 @@ int main(int argc, char *argv[])
             std::cerr << e.what() << '\n';
             return EXIT_FAILURE;
         }
+    } else if (command == "cat-file") {
+        if(argc <= 3){
+            cout<<"There must be atleast 4 arguments\n";
+            return EXIT_FAILURE;
+        }
+
+        string flag = argv[2];
+
+        if(flag != "-p"){
+            cout<<"The flag should be -p\n";
+            return EXIT_FAILURE;
+        }
+
+        string value = argv[3];
+        string dir = value.substr(0,2);      // ✅ Correct - first 2 chars
+        string blob_sha = value.substr(2);   // ✅ Correct - remaining chars
+
+        string path = ".git/objects/" + dir + "/" + blob_sha;
+        string decompressed = decompressFile(path);
+        if (decompressed.empty()) {
+            cout << "Could not read or decompress file\n";
+            return EXIT_FAILURE;
+        }
+        
+        const auto nullPos = decompressed.find('\0');
+        if (nullPos != string::npos) {
+            const auto object_content = decompressed.substr(nullPos + 1);
+            cout << object_content << flush;
+        } else {
+            cout << "The object format is not valid\n";
+            return EXIT_FAILURE;
+        }
+ 
     } else {
         std::cerr << "Unknown command " << command << '\n';
         return EXIT_FAILURE;
